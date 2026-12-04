@@ -4,7 +4,7 @@ description: Watch a video (URL or local path). Downloads with yt-dlp, extracts 
 license: MIT
 allowed-tools: Bash, Read, AskUserQuestion
 metadata:
-  version: "0.3.2"
+  version: "0.3.2-es.1"
 ---
 
 # /watch
@@ -51,7 +51,7 @@ Exit 3 means the key is missing; the command has created `~/.config/watch/.env` 
 - **Paste it in chat.** Write it on the `GEMINI_API_KEY=` line of the config file (add the line if it is missing) with a file-editing tool, preserving the other lines.
 - **Add it themselves.** Offer to open the config file in their text editor (`open -t` on macOS, `notepad` on Windows, `xdg-open` on Linux) so they can paste the key after `GEMINI_API_KEY=` and save. This only works when you run on the user's own computer; otherwise give them the file path.
 
-Never print the key or put it in a shell command. Once it is saved, rerun `setup.py --engine gemini`. On exit 0 setup is complete — **skip the detail and transcription questions**; they only apply to the local engine. If `local`: run `setup.py --engine local` (this also installs missing base binaries and scaffolds the private config) and continue with the two questions below. An existing explicit `WATCH_ENGINE` is not asked again.
+Never print the key or put it in a shell command. Once it is saved, rerun `setup.py --engine gemini`. On exit 0 the Gemini setup is complete — **skip the detail and transcription questions**; they only apply to the local engine. Then ask one more question, once (skip it when `whisperx_ready` is already true or an explicit backend is saved): **"Gemini fails often when it is busy. Install the local backup (WhisperX) so watch can still answer?"** State the cost: one-time download of about 1.5 GB, 3 GB free disk, 8 GB RAM, plus `ffmpeg` and `yt-dlp`; audio stays on the machine. On yes, run `setup.py --install-whisperx`, install any `missing_binaries`, and relay progress (the installer saves `whisperx` as the backend and leaves the Gemini engine selected). On no, continue: the fallback then relies on native captions only. If `local`: run `setup.py --engine local` (this also installs missing base binaries and scaffolds the private config) and continue with the two questions below. An existing explicit `WATCH_ENGINE` is not asked again.
 
 Ask for the default detail, lightest to heaviest:
 
@@ -101,12 +101,13 @@ python3 "${SKILL_DIR}/scripts/watch.py" "<URL-or-local-path>" --question "<the u
 
 `--engine auto|gemini|local` overrides the saved `WATCH_ENGINE` for one run; `auto` uses Gemini whenever `GEMINI_API_KEY` resolves (environment → `~/.config/watch/.env` → cwd `.env`).
 
-**No silent fallback.** If a Gemini run fails (`## Unavailable evidence` with a `Gemini <category>:` line), tell the user what failed and offer to rerun with `--engine local`. Do not switch engines without asking: the user may not want a long download, or may have chosen Gemini deliberately. Likewise use `--engine local` when the user says the video is private or must not leave the machine.
+**Automatic fallback (this fork).** If a Gemini run fails, `watch.py` continues by itself with the local engine, captions first. For a video without captions it transcribes with WhisperX on this machine whenever WhisperX is installed and the user has not saved an explicit backend; an explicit `groq`/`openai`/`whisperx`/`none` choice is respected, and the fallback never uploads audio to a cloud provider the user did not choose. If the report shows no transcript because WhisperX is not installed, offer `setup.py --install-whisperx`. Do not ask first and do not rerun. The report then carries `- **Engine:** local (automatic fallback; Gemini failed)` and a `- **Gemini failure:**` line: tell the user in one line why Gemini failed, then read every frame and answer as a normal local run. The local run needs `ffmpeg`/`yt-dlp` and may download the video and transcribe on CPU for several minutes, so use a long command timeout or run it in the background. Pass `--no-fallback` (or save `WATCH_GEMINI_FALLBACK=off`) when the user wants Gemini or nothing; a failure then ends in `## Unavailable evidence` with a `Gemini <category>:` line, and you offer to rerun with `--engine local`. The fallback does not undo what Gemini already received: the failure line says whether the URL or an upload reached Google. Use `--engine local` from the start when the user says the video is private or must not leave the machine.
 
 | Option | Behavior |
 |---|---|
 | `--engine auto|gemini|local` | Override the saved engine for this run |
 | `--question TEXT` | The user's question; sent to Gemini, unused locally |
+| `--no-fallback` | If Gemini fails, stop and report instead of continuing with the local engine |
 | `--detail transcript|efficient|balanced|token-burner` | Override the saved detail |
 | `--start T --end T` | Focus on a source-time interval; SS, MM:SS, or HH:MM:SS |
 | `--timestamps T1,T2,...` | Pin cue frames; reserves their budget before detail selection |

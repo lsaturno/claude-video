@@ -19,6 +19,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from config import ConfigError, frame_cap, get_config, load_gemini_key, resolve_engine  # noqa: E402
 import gemini  # noqa: E402
+import local_whisperx  # noqa: E402
 from download import download, fetch_captions, is_url, auth_args  # noqa: E402
 from frames import MAX_FPS, auto_fps, auto_fps_focus, extract_at_timestamps, extract_keyframes, extract_scene_or_uniform, format_time, get_metadata, merge_frames, parse_time, parse_timestamps, validate_controls  # noqa: E402
 from transcribe import filter_range, format_transcript, parse_vtt  # noqa: E402
@@ -30,8 +31,21 @@ LOCAL_ONLY_FLAGS = (("--detail", "detail"), ("--fps", "fps"), ("--max-frames", "
                     ("--timestamps", "timestamps"), ("--whisper", "whisper"), ("--sub-lang", "sub_lang"))
 
 
-def run_gemini(args, config, key, start_sec, end_sec, auth) -> int:
-    """Google watches the video. No captions, frames, or Whisper; no fallback on failure."""
+def whisperx_installed(config) -> bool:
+    """True when the managed WhisperX environment finished installing. Runs nothing."""
+    try:
+        local_whisperx.executable_path(config)
+        return True
+    except SystemExit:
+        return False
+
+
+def run_gemini(args, config, key, start_sec, end_sec, auth, fallback=False) -> int | str:
+    """Google watches the video. No captions, frames, or Whisper.
+
+    Returns the exit code. With `fallback`, a failure prints no report and returns a
+    one-line note instead, so main() can continue with the local engine.
+    """
     ignored = [flag for flag, name in LOCAL_ONLY_FLAGS if getattr(args, name) is not None]
     ignored += [flag for flag, on in (("--no-whisper", args.no_whisper), ("--no-dedup", args.no_dedup)) if on]
     clip = (start_sec, end_sec) if start_sec is not None or end_sec is not None else None
@@ -63,6 +77,11 @@ def run_gemini(args, config, key, start_sec, end_sec, auth) -> int:
         if work:  # Run-owned; holds at most a downloaded copy. A local source file lives elsewhere.
             shutil.rmtree(work, ignore_errors=True)
 
+    if error and fallback:
+        note = error.split(" No local fallback was attempted")[0]
+        print(f"[watch] {note}", file=sys.stderr)
+        print("[watch] Gemini failed; continuing with the local engine…", file=sys.stderr)
+        return f"{note} ({sent})" + (f" Cleanup warning: {warning}" if warning else "")
     print()
     print("# watch: video report")
     print()
@@ -142,6 +161,8 @@ def main() -> int:
     ap.add_argument("--engine", choices=["auto", "gemini", "local"], default=None,
                     help="gemini: Google watches the video and answers (needs GEMINI_API_KEY). "
                          "local: frames + transcript on this machine. Default auto: gemini when a key exists.")
+    ap.add_argument("--no-fallback", action="store_true",
+                    help="If Gemini fails, stop and report instead of continuing with the local engine.")
     ap.add_argument("--question", default=None,
                     help="The user's question. Sent to Gemini on a gemini run; unused by the local engine.")
     args = ap.parse_args()
@@ -162,8 +183,18 @@ def main() -> int:
     auth = {"cookies_file": cookies_file, "cookies_from_browser": cookies_browser}
 
     gemini_key = load_gemini_key()
+    gemini_failure = None
     if resolve_engine(args.engine or config["engine"], bool(gemini_key)) == "gemini":
-        return run_gemini(args, config, gemini_key, start_sec, end_sec, auth)
+        fallback = config["gemini_fallback"] == "local" and not args.no_fallback
+        outcome = run_gemini(args, config, gemini_key, start_sec, end_sec, auth, fallback=fallback)
+        if isinstance(outcome, int):
+            return outcome
+        gemini_failure = outcome  # Carry on below with the local engine.
+        # An explicit backend (groq/openai/whisperx/none) is respected. Only the undecided
+        # default (`auto`, what a Gemini-only setup leaves) prefers an installed WhisperX:
+        # local and keyless, so the fallback never uploads audio on its own.
+        if backend_choice == "auto" and whisperx_installed(config):
+            backend_choice = "whisperx"
 
     parent = Path(args.out_dir).expanduser().resolve() if args.out_dir else None
     if parent:
@@ -300,6 +331,9 @@ def main() -> int:
     print("# watch: video report")
     print()
     print(f"- **Source:** {args.source}")
+    if gemini_failure:
+        print("- **Engine:** local (automatic fallback; Gemini failed)")
+        print(f"- **Gemini failure:** {gemini_failure}")
     if video_path:
         print(f"- **Local media:** `{video_path}`")
     if visual_error:

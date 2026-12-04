@@ -2,6 +2,17 @@
 
 All notable changes to `/watch` are documented here.
 
+## [0.3.2-es.1] - 2026-12-03 (fork lsaturno/claude-video)
+
+Changes in this fork, on top of Bradley Bonanno's 0.3.2.
+
+### Added
+- **Automatic fallback when Gemini fails.** A failed Gemini run now continues with the local engine (frames + transcript) instead of stopping. Captions come first; without captions it transcribes with a locally installed WhisperX unless the user saved an explicit backend, which is respected. The Gemini setup now offers to install WhisperX as the backup. The report says so with `Engine: local (automatic fallback; Gemini failed)` and the reason. Turn it off with `--no-fallback` or `WATCH_GEMINI_FALLBACK=off` to get the original behavior.
+- Spanish `README.md`. The original README is kept as `README.en.md`.
+
+### Changed
+- Manifests point to this fork. The plugin author remains Bradley Bonanno.
+
 ## [0.3.2] — 2026-09-25
 
 ### Changed

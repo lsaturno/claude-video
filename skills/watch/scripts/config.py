@@ -14,6 +14,7 @@ DEFAULT_DETAIL = 'balanced'
 DETAILS = {'transcript', 'efficient', 'balanced', 'token-burner'}
 BACKENDS = {'auto', 'groq', 'openai', 'whisperx', 'none'}
 ENGINES = {'auto', 'gemini', 'local'}
+GEMINI_FALLBACKS = {'local', 'off'}  # What a failed Gemini run does next.
 DEFAULT_GEMINI_MODEL = 'gemini-3.7-flash'
 
 
@@ -140,7 +141,11 @@ def get_config(*, backend_override: str | None = None) -> dict:
     engine = setting('WATCH_ENGINE', 'auto')
     if engine not in ENGINES:
         raise ConfigError('WATCH_ENGINE must be auto, gemini, or local.')
+    gemini_fallback = setting('WATCH_GEMINI_FALLBACK', 'local') or 'local'
+    if gemini_fallback not in GEMINI_FALLBACKS:
+        raise ConfigError('WATCH_GEMINI_FALLBACK must be local or off.')
     return {
+        'gemini_fallback': gemini_fallback,
         'detail': detail if detail in DETAILS else DEFAULT_DETAIL,
         'config_file': str(CONFIG_FILE),
         'whisper_backend': backend,

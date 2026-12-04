@@ -240,11 +240,95 @@ def test_upload_is_deleted_even_when_the_question_fails(monkeypatch, capsys, sta
         raise SystemExit('Gemini quota: slow down. No local fallback was attempted; rerun with --engine local')
     monkeypatch.setattr(gemini, 'ask', boom)
     monkeypatch.setattr(watch, 'get_metadata', lambda *a, **kw: pytest.fail('no silent fallback to the local pipeline'))
-    monkeypatch.setattr(sys, 'argv', ['watch', str(static_clip)])
+    monkeypatch.setattr(sys, 'argv', ['watch', str(static_clip), '--no-fallback'])
     assert watch.main() == 1
     assert deleted == ['files/abc']
     out = capsys.readouterr().out
     assert 'Gemini quota' in out and '--engine local' in out and '## Frames' not in out
+
+
+def _failing_gemini(monkeypatch, deleted):
+    import gemini
+    monkeypatch.setenv('GEMINI_API_KEY', 'unit-key')
+    monkeypatch.setattr(gemini, 'upload_file', lambda path, key, **kw: {'name': 'files/abc', 'uri': 'u', 'mime_type': 'video/mp4'})
+    monkeypatch.setattr(gemini, 'delete_file', lambda name, key: deleted.append(name))
+    def boom(*a, **kw):
+        raise SystemExit('Gemini service: busy. Detail: HTTP 503. No local fallback was attempted; rerun with --engine local')
+    monkeypatch.setattr(gemini, 'ask', boom)
+
+
+def test_gemini_failure_falls_back_to_the_local_engine(monkeypatch, capsys, static_clip):
+    deleted = []
+    _failing_gemini(monkeypatch, deleted)
+    monkeypatch.setattr(sys, 'argv', ['watch', str(static_clip), '--no-whisper'])
+    assert watch.main() == 0
+    assert deleted == ['files/abc'], 'the upload is still deleted before falling back'
+    out = capsys.readouterr().out
+    assert out.count('# watch: video report') == 1
+    assert '**Engine:** local (automatic fallback; Gemini failed)' in out
+    assert '**Gemini failure:** Gemini service: busy. Detail: HTTP 503.' in out
+    assert 'No local fallback was attempted' not in out and 'unit-key' not in out
+    assert '## Frames' in out and 'Answer (from Gemini)' not in out
+
+
+def test_fallback_keeps_the_saved_transcription_backend(monkeypatch, capsys, static_clip):
+    # The fallback never picks a backend: a "none" user gets no surprise upload or model download.
+    _failing_gemini(monkeypatch, [])
+    monkeypatch.setenv('WATCH_WHISPER_BACKEND', 'none')
+    monkeypatch.setattr(watch, 'transcribe_video', lambda *a, **kw: pytest.fail('backend is none'))
+    monkeypatch.setattr(watch, 'load_api_key', lambda *a: pytest.fail('backend is none'))
+    monkeypatch.setattr(sys, 'argv', ['watch', str(static_clip)])
+    assert watch.main() == 0
+    assert '## Frames' in capsys.readouterr().out
+
+
+def test_fallback_prefers_installed_whisperx_when_backend_is_undecided(monkeypatch, capsys, static_clip):
+    # A Gemini-only setup leaves the backend on auto: use local WhisperX, never a cloud key.
+    _failing_gemini(monkeypatch, [])
+    monkeypatch.setenv('GROQ_API_KEY', 'groq-unit-key')
+    monkeypatch.setattr(watch, 'whisperx_installed', lambda config: True)
+    monkeypatch.setattr(watch, 'get_metadata', lambda *a, **kw: {
+        'duration_seconds': 4.0, 'width': 320, 'height': 240, 'codec': 'h264', 'has_audio': True, 'has_video': True})
+    monkeypatch.setattr(watch, 'load_api_key', lambda *a: pytest.fail('must not look for a cloud key'))
+    used = {}
+    def fake_transcribe(video, audio, backend, api_key):
+        used.update(backend=backend, api_key=api_key)
+        return [{'start': 0.0, 'end': 1.0, 'text': 'hola'}], 'whisperx'
+    monkeypatch.setattr(watch, 'transcribe_video', fake_transcribe)
+    monkeypatch.setattr(sys, 'argv', ['watch', str(static_clip)])
+    assert watch.main() == 0
+    assert used == {'backend': 'whisperx', 'api_key': None}
+    assert 'whisper (whisperx' in capsys.readouterr().out
+
+
+def test_fallback_without_whisperx_keeps_auto(monkeypatch, static_clip):
+    _failing_gemini(monkeypatch, [])
+    monkeypatch.setattr(watch, 'whisperx_installed', lambda config: False)
+    monkeypatch.setattr(watch, 'get_metadata', lambda *a, **kw: {
+        'duration_seconds': 4.0, 'width': 320, 'height': 240, 'codec': 'h264', 'has_audio': True, 'has_video': True})
+    asked = []
+    monkeypatch.setattr(watch, 'load_api_key', lambda preferred: asked.append(preferred) or (None, None))
+    monkeypatch.setattr(sys, 'argv', ['watch', str(static_clip)])
+    assert watch.main() == 0
+    assert asked == [None]
+
+
+def test_fallback_can_be_turned_off_in_config(monkeypatch, capsys, static_clip):
+    _failing_gemini(monkeypatch, [])
+    monkeypatch.setenv('WATCH_GEMINI_FALLBACK', 'off')
+    monkeypatch.setattr(watch, 'get_metadata', lambda *a, **kw: pytest.fail('fallback is off'))
+    monkeypatch.setattr(sys, 'argv', ['watch', str(static_clip)])
+    assert watch.main() == 1
+    out = capsys.readouterr().out
+    assert '## Unavailable evidence' in out and '## Frames' not in out
+
+
+def test_invalid_fallback_setting_is_a_config_error(monkeypatch, static_clip):
+    from config import ConfigError
+    monkeypatch.setenv('WATCH_GEMINI_FALLBACK', 'groq')
+    monkeypatch.setattr(sys, 'argv', ['watch', str(static_clip), '--no-whisper'])
+    with pytest.raises(ConfigError, match='WATCH_GEMINI_FALLBACK'):
+        watch.main()
 
 
 def test_engine_local_never_contacts_gemini(monkeypatch, static_clip, capsys):
@@ -278,7 +362,7 @@ def test_failed_upload_is_reported_honestly_and_work_dir_removed(monkeypatch, ca
         raise SystemExit('Gemini upload: nope. No local fallback was attempted; rerun with --engine local')
     monkeypatch.setattr(gemini, 'upload_file', boom)
     out_dir = tmp_path / 'out'
-    monkeypatch.setattr(sys, 'argv', ['watch', str(static_clip), '--out-dir', str(out_dir)])
+    monkeypatch.setattr(sys, 'argv', ['watch', str(static_clip), '--out-dir', str(out_dir), '--no-fallback'])
     assert watch.main() == 1
     out = capsys.readouterr().out
     assert 'URL sent to Google' not in out and 'upload to Google failed' in out
